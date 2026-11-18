@@ -10,8 +10,8 @@ Estado esperado: listo para despliegue productivo
 - [ ] DJANGO_SECRET_KEY definida por variable de entorno y no hardcodeada.
 - [ ] DJANGO_ALLOWED_HOSTS configurado con dominios reales de produccion.
 - [ ] DJANGO_CSRF_TRUSTED_ORIGINS configurado con URLs HTTPS reales.
-- [ ] API con permisos productivos (no AllowAny en endpoints sensibles).
-- [ ] Autenticacion y autorizacion revisadas en ViewSets y endpoints custom.
+- [x] API con permisos productivos (sin AllowAny: sesión obligatoria y permisos por rol; 18-nov-2026).
+- [x] Autenticacion y autorizacion revisadas en ViewSets y endpoints custom (`carbon_footprint/permissions.py`, pruebas `RolesAndPermissionsTestCase`).
 - [ ] CORS revisado (si aplica) con origenes permitidos minimos.
 - [ ] Rotacion de secretos definida (claves, tokens, credenciales BD).
 - [ ] No exponer archivos .env en repositorio ni artefactos de build.

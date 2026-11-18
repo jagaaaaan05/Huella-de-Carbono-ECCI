@@ -121,8 +121,8 @@ const evaluateFormula = (table, activityValue) => {
       const feCh4 = getTableSetting(table, 'defaultFeCh4', 1);
       const feN2o = getTableSetting(table, 'defaultFeN2o', 1);
       const eCo2 = (activityValue * feCo2) / 1000;
-      const eCh4 = (activityValue * feCh4 * 28) / 1000;
-      const eN2o = (activityValue * feN2o * 265) / 1000;
+      const eCh4 = (activityValue * feCh4 * 29.8) / 1000;
+      const eN2o = (activityValue * feN2o * 273) / 1000;
       return (eCo2 + eCh4 + eN2o) / 1000;
     }
     case 'combustion_movil': {
@@ -130,8 +130,8 @@ const evaluateFormula = (table, activityValue) => {
       const feCh4 = getTableSetting(table, 'defaultFeCh4', 1);
       const feN2o = getTableSetting(table, 'defaultFeN2o', 1);
       const eCo2 = (activityValue * feCo2) / 1000;
-      const eCh4 = (activityValue * feCh4 * 28) / 1000;
-      const eN2o = (activityValue * feN2o * 265) / 1000;
+      const eCh4 = (activityValue * feCh4 * 29.8) / 1000;
+      const eN2o = (activityValue * feN2o * 273) / 1000;
       return (eCo2 + eCh4 + eN2o) / 1000;
     }
     case 'procesos_industriales':

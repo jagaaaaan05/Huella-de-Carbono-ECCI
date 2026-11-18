@@ -1,0 +1,48 @@
+{% load static %}
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Iniciar sesión · Huella de Carbono ECCI</title>
+  <meta name="theme-color" content="#002e5d" />
+  <link rel="icon" type="image/svg+xml" href="{% static 'img/favicon.svg' %}" />
+  <link rel="stylesheet" href="{% static 'css/estilo.css' %}" />
+</head>
+<body>
+  <div class="wrap" style="max-width: 420px; margin: 8vh auto;">
+    <div class="panel" style="padding: 24px;">
+      <div class="brand" style="margin-bottom: 16px;">
+        <div class="logo">ECCI</div>
+        <div>
+          <h1>Huella de Carbono</h1>
+          <div class="subtitle">Inicia sesión para continuar</div>
+        </div>
+      </div>
+
+      {% if form.errors %}
+      <p class="muted" role="alert" style="color: #b00020;">Usuario o contraseña incorrectos.</p>
+      {% endif %}
+      {% if next %}
+      <p class="muted">Necesitas iniciar sesión para ver esa página.</p>
+      {% endif %}
+
+      <form method="post" action="{% url 'login' %}" class="form-grid">
+        {% csrf_token %}
+        <div class="form-field">
+          <label for="id_username">Usuario</label>
+          <input id="id_username" type="text" name="username" autocomplete="username" autofocus required />
+        </div>
+        <div class="form-field">
+          <label for="id_password">Contraseña</label>
+          <input id="id_password" type="password" name="password" autocomplete="current-password" required />
+        </div>
+        <input type="hidden" name="next" value="{{ next }}" />
+        <div class="form-actions">
+          <button type="submit">Entrar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</body>
+</html>

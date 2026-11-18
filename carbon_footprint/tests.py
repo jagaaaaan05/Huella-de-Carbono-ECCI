@@ -183,6 +183,9 @@ class SerializerValidatorTestCase(TestCase):
 
 class CalculationRunApiTestCase(TestCase):
 	def setUp(self):
+		from django.contrib.auth.models import Group, User
+		self.client.force_login(User.objects.create_user('admin_test', password='x-no-usar'))
+		User.objects.get(username='admin_test').groups.add(Group.objects.get(name='administrador'))
 		self.period = Period.objects.create(year=2022, month=1)
 		self.campus = Campus.objects.create(name='Principal')
 
@@ -557,7 +560,7 @@ class CargarDatosPruebaCommandTestCase(TestCase):
 		run_2022 = CalculationRun.objects.get(period__year=2022, campus__isnull=True)
 		self.assertAlmostEqual(run_2022.net_tco2e, 304.342, places=2)
 		run_2023 = CalculationRun.objects.get(period__year=2023, period__month__isnull=True, campus__isnull=True)
-		self.assertAlmostEqual(run_2023.net_tco2e, 404.508, places=2)
+		self.assertAlmostEqual(run_2023.net_tco2e, 404.602, places=2)
 		self.assertTrue(IndustrialProcessEmission.objects.exists())
 		self.assertTrue(LubricantConsumption.objects.exists())
 
@@ -572,3 +575,107 @@ class CargarDatosPruebaCommandTestCase(TestCase):
 			call_command('cargar_datos_prueba', stdout=StringIO())
 		call_command('cargar_datos_prueba', '--reset', stdout=StringIO())
 		self.assertEqual(CalculationRun.objects.count(), 8)
+
+
+class FactorUnitsRegressionTestCase(TestCase):
+	"""Hallazgos 10.2: lubricantes (ED5) y vidrio especial (ED3) estaban cargados en t en vez de kg."""
+
+	fixtures = ['initial_data']
+
+	def _run(self, **records):
+		from carbon_footprint.models import IndustrialProcessEmission, LubricantConsumption
+		period = Period.objects.create(year=2030)
+		campus = Campus.objects.get(pk=1)
+		for item in records.get('lubricants', []):
+			LubricantConsumption.objects.create(period=period, campus=campus, **item)
+		for item in records.get('industrial', []):
+			IndustrialProcessEmission.objects.create(period=period, campus=campus, **item)
+		result = calculate_inventory_run(period_id=period.id)
+		return {source['source_code']: source for source in result['sources']}
+
+	def test_lubricants_are_not_zero(self):
+		sources = self._run(lubricants=[
+			{'description': 'Aceite de motor', 'unit': 'gal', 'amount': 100},
+			{'description': 'Grasa lubricante', 'unit': 'kg', 'amount': 100},
+		])
+		# 100 gal x 1,7829504 kg/gal + 100 kg x 0,5896 kg/kg = 237,26 kg = 0,23726 t
+		self.assertAlmostEqual(sources['ED5']['total_tco2e'], 0.2372550, places=6)
+
+	def test_special_glass_uses_kg_per_tonne(self):
+		sources = self._run(industrial=[
+			{'description': 'Laboratorio', 'process_type': 'Producción de vidrio especial (laboratorio)', 'unit': 't', 'activity': 1},
+		])
+		# 1 t de vidrio x 30 kg CO2/t = 0,030 t CO2
+		self.assertAlmostEqual(sources['ED3']['total_tco2e'], 0.030, places=6)
+
+
+class RolesAndPermissionsTestCase(TestCase):
+	"""Autenticación obligatoria y permisos por rol (hallazgo 10.1.1)."""
+
+	def _login(self, role):
+		from django.contrib.auth.models import Group, User
+		user = User.objects.create_user(f'user_{role}', password='x-no-usar')
+		user.groups.add(Group.objects.get(name=role))
+		self.client.force_login(user)
+		return user
+
+	def setUp(self):
+		self.period = Period.objects.create(year=2025)
+		self.campus = Campus.objects.create(name='Principal')
+
+	def test_anonymous_is_rejected_on_every_endpoint(self):
+		for path in ['/api/campus/', '/api/electricity/', '/api/calculation-runs-history/']:
+			self.assertIn(self.client.get(path).status_code, (401, 403), path)
+		self.assertIn(self.client.post('/api/calculation-runs/', {'period_id': self.period.id}).status_code, (401, 403))
+
+	def test_dashboard_redirects_to_login_when_anonymous(self):
+		response = self.client.get('/')
+		self.assertEqual(response.status_code, 302)
+		self.assertIn('/accounts/login/', response['Location'])
+
+	def test_dashboard_loads_when_logged_in(self):
+		self._login('auditor')
+		self.assertEqual(self.client.get('/').status_code, 200)
+
+	def test_user_without_role_cannot_use_api(self):
+		from django.contrib.auth.models import User
+		self.client.force_login(User.objects.create_user('sin_rol', password='x-no-usar'))
+		self.assertEqual(self.client.get('/api/campus/').status_code, 403)
+
+	def test_auditor_is_read_only(self):
+		self._login('auditor')
+		self.assertEqual(self.client.get('/api/electricity/').status_code, 200)
+		self.assertEqual(self.client.get('/api/calculation-runs-history/').status_code, 200)
+		body = {'period_id': self.period.id, 'campus_id': self.campus.id, 'kwh': 100}
+		self.assertEqual(self.client.post('/api/electricity/', body).status_code, 403)
+		self.assertEqual(self.client.post('/api/calculation-runs/', {'period_id': self.period.id}, content_type='application/json').status_code, 403)
+
+	def test_operativo_writes_records_and_runs_calculations_but_not_catalogs(self):
+		self._login('operativo')
+		body = {'period_id': self.period.id, 'campus_id': self.campus.id, 'kwh': 100}
+		self.assertEqual(self.client.post('/api/electricity/', body).status_code, 201)
+		self.assertEqual(self.client.post('/api/calculation-runs/', {'period_id': self.period.id}, content_type='application/json').status_code, 200)
+		self.assertEqual(self.client.post('/api/campus/', {'name': 'Nueva sede'}).status_code, 403)
+
+	def test_administrator_can_edit_catalogs(self):
+		self._login('administrador')
+		self.assertEqual(self.client.post('/api/campus/', {'name': 'Nueva sede'}).status_code, 201)
+
+	def test_superuser_counts_as_administrator(self):
+		from django.contrib.auth.models import User
+		self.client.force_login(User.objects.create_superuser('root_test', password='x-no-usar'))
+		self.assertEqual(self.client.post('/api/campus/', {'name': 'Otra sede'}).status_code, 201)
+
+	def test_role_groups_exist_after_migrate(self):
+		from django.contrib.auth.models import Group
+		self.assertEqual(set(Group.objects.values_list('name', flat=True)), {'administrador', 'operativo', 'auditor'})
+
+	def test_asignar_rol_command_replaces_previous_role(self):
+		from io import StringIO
+		from django.contrib.auth.models import User
+		from django.core.management import call_command
+		user = User.objects.create_user('lucia', password='x-no-usar')
+		call_command('asignar_rol', 'lucia', 'auditor', stdout=StringIO())
+		call_command('asignar_rol', 'lucia', 'operativo', stdout=StringIO())
+		self.assertEqual(list(user.groups.values_list('name', flat=True)), ['operativo'])
+

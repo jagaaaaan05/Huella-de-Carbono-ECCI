@@ -28,6 +28,9 @@ const FACTOR_SOURCE_BY_RECORD_KEY = {
   groundTransport: 'EI2',
   lodging: 'EI2',
   removals: 'RE1',
+  industrialProcess: 'ED3',
+  lubricant: 'ED5',
+  water: 'EI5',
 };
 
 const filterOptionsByRecordKey = (items, sourceKey, recordKey, fieldName) => {

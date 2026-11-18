@@ -136,6 +136,39 @@ export const RECORD_CONFIG = {
       { name: 'tco2e', label: 'Remoción directa (tCO₂e, solo si no hay cantidad)', type: 'number', step: '0.001', cast: 'float' },
     ],
   },
+  industrialProcess: {
+    endpoint: 'industrial-processes',
+    fields: [
+      { name: 'period_id', label: 'Periodo', type: 'select', source: 'periods', required: true },
+      { name: 'campus_id', label: 'Sede', type: 'select', source: 'campus', required: true },
+      { name: 'description', label: 'Descripción', required: true, placeholder: 'Ej. Laboratorio de materiales' },
+      { name: 'process_type', label: 'Proceso', required: true, placeholder: 'Ej. Calcinación de Calcita (CaCO3)' },
+      { name: 'unit', label: 'Unidad', placeholder: 't o kg', required: true, default: 't' },
+      { name: 'activity', label: 'Cantidad procesada', type: 'number', step: '0.01', required: true, cast: 'float' },
+      { name: 'emission_factor_id', label: 'Factor de emisión (opcional)', type: 'select', source: 'emissionFactors', placeholder: 'Selecciona del catálogo oficial' },
+    ],
+  },
+  lubricant: {
+    endpoint: 'lubricants',
+    fields: [
+      { name: 'period_id', label: 'Periodo', type: 'select', source: 'periods', required: true },
+      { name: 'campus_id', label: 'Sede', type: 'select', source: 'campus', required: true },
+      { name: 'description', label: 'Descripción', required: true, placeholder: 'Ej. Aceite de motor flota o grasa lubricante' },
+      { name: 'unit', label: 'Unidad', placeholder: 'gal para aceites, kg para grasas', required: true, default: 'gal' },
+      { name: 'amount', label: 'Cantidad', type: 'number', step: '0.01', required: true, cast: 'float' },
+      { name: 'emission_factor_id', label: 'Factor de emisión (opcional)', type: 'select', source: 'emissionFactors', placeholder: 'Selecciona del catálogo oficial' },
+    ],
+  },
+  water: {
+    endpoint: 'water',
+    fields: [
+      { name: 'period_id', label: 'Periodo', type: 'select', source: 'periods', required: true },
+      { name: 'campus_id', label: 'Sede', type: 'select', source: 'campus', required: true },
+      { name: 'description', label: 'Descripción (opcional)', placeholder: 'Ej. Acueducto sede principal' },
+      { name: 'm3', label: 'Consumo (m³)', type: 'number', step: '0.01', required: true, cast: 'float' },
+      { name: 'emission_factor_id', label: 'Factor de emisión (opcional)', type: 'select', source: 'emissionFactors', placeholder: 'Selecciona del catálogo oficial' },
+    ],
+  },
   groundTransport: {
     endpoint: 'ground-transport',
     fields: [

@@ -18,6 +18,14 @@ const RECORD_KEY_ALIASES = {
   paper: 'paper',
   waste: 'waste',
   removals: 'removals',
+  industrialprocess: 'industrialProcess',
+  industrialprocesses: 'industrialProcess',
+  procesosindustriales: 'industrialProcess',
+  lubricant: 'lubricant',
+  lubricants: 'lubricant',
+  lubricantes: 'lubricant',
+  water: 'water',
+  agua: 'water',
 };
 
 const normaliseKey = (value) =>

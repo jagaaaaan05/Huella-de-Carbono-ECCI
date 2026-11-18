@@ -44,8 +44,14 @@ This release consolidates the platform into a backend-official calculation model
 - Django check: no issues.
 - Runtime UI verification completed for official-mode behavior.
 
+## Changes after rc1 (2026-11-18)
+- Authentication required for the dashboard and the whole API; roles `administrador`, `operativo` and `auditor` (see README, section 5.1) with the `asignar_rol` command.
+- Emission factors fixed: lubricants (ED5) and special glass (ED3) were loaded in tonnes instead of kg. Run `loaddata` again on existing databases. The 2023 test scenario changes from 404.508 to 404.602 tCO2e (the 2022 official result, 304.342, is unchanged).
+- Bulk upload accepts industrial processes, lubricants and water; local estimates in scope tables now use AR6 GWP and carry a notice that Huella is the official result.
+- Proposed ISO 14064-1 category mapping in `carbon_footprint/engine/iso_categories.py` (to be confirmed with the environmental area).
+
 ## Operational Notes
-- Current API permission mode is prototype-oriented for ease of use; tighten auth for production.
+- Production deployment still needs a real `DJANGO_SECRET_KEY`, HTTPS settings and the preproduction checklist.
 - Production deployment should follow the preproduction checklist and rollback plan.
 
 ## Main Artifacts

@@ -80,7 +80,7 @@ Los factores salen de la hoja FE de la herramienta de cálculo ECCI (`VF_25_07_2
 | ED1/ED2 | GLP, kerosene, etanol, carbón | CO2, CH4, N2O | kg/unidad | FECOC 2016 / IPCC 2006 |
 | ED3 | Cal, cemento, carbonatos, amoniaco, etc. | CO2 o CH4 | kg/t | IPCC 2006 |
 | ED4 | Extintores y refrigerantes | PCG AR6 (HCFC-123 90.4, HFC-134a 1530, HFC-227ea 3600) | kg × PCG | IPCC AR6 |
-| ED5 | Aceites / grasa lubricante | 0.00178 / 0.00059 | kg CO2/gal, kg CO2/kg | Herramienta ECCI |
+| ED5 | Aceites / grasa lubricante | 1.783 / 0.590 | kg CO2/gal, kg CO2/kg | Herramienta ECCI (corregido el 18-nov-2026; antes cargado como t CO2) |
 | EI1 | Electricidad SIN 2022 | 0.112 | kg CO2/kWh | UPME 2023 |
 | EI2 | Vuelos desde Bogotá (50 rutas, ida y regreso o un trayecto) | 34.2 a 1216 | kg CO2e/pasajero | ICAO 2023 |
 | EI2 | Salidas de campo, vehículo diésel 12 km/gal | km / 12 × factores diésel B10 | kg/km | MDL Transmilenio 2011 |
@@ -298,6 +298,26 @@ python manage.py loaddata carbon_footprint/fixtures/initial_data.json
 ```bash
 python manage.py createsuperuser
 ```
+
+### 5.1 Usuarios y roles
+
+Toda la aplicación y la API exigen iniciar sesión (`/accounts/login/`). Hay tres roles, que son
+grupos de Django y se crean solos con `migrate` (un superusuario cuenta como administrador):
+
+| Rol | Puede hacer |
+|---|---|
+| `administrador` | Leer y escribir todo, incluidos los catálogos (sedes, fuentes, factores y tipos). |
+| `operativo` | Leer todo; crear y editar periodos y registros de actividad; ejecutar cálculos. |
+| `auditor` | Solo lectura (registros, catálogos e histórico de cálculos). |
+
+Para asignar el rol a un usuario existente (se crea con `createsuperuser` o desde `/admin/`):
+
+```bash
+python manage.py asignar_rol <usuario> operativo
+```
+
+Un usuario sin ninguno de los tres roles no puede usar la API. Para scripts, la API acepta
+autenticación básica (usuario y contraseña) además de la sesión del navegador.
 
 ### 6. Ejecutar el servidor
 

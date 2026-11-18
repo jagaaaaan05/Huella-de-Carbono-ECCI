@@ -2,14 +2,16 @@ from django.shortcuts import render
 from django.views.decorators.http import require_GET
 from django.middleware.csrf import get_token
 from django.db import transaction
+from django.contrib.auth.decorators import login_required
 
 
 
-from rest_framework import viewsets, permissions
+from rest_framework import viewsets
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from .mixins import PeriodCampusFilterMixin
+from .permissions import CatalogRolePermission, RolePermission, get_role
 from .models import (
     Campus, Period, EmissionCategory, EmissionSource, EmissionFactor,
     FuelType, WasteType, ExtinguisherType, PaperWeightCatalog,
@@ -39,26 +41,31 @@ from .engine.gases_catalog import DEFAULT_METHOD_PROFILE
 # === BASE CONFIGURATION ===============================
 # =====================================================
 
+@login_required
 @require_GET
 def dashboard(request):
-    """Renderiza la interfaz principal del prototipo."""
+    """Renderiza la interfaz principal del prototipo (requiere iniciar sesión)."""
     # Garantiza que el token CSRF se emita para peticiones POST subsecuentes
     get_token(request)
 
-    return render(request, 'carbon_footprint/dashboard.html')
+    return render(request, 'carbon_footprint/dashboard.html', {'role': get_role(request.user)})
 
 
 class BasePermissionViewSet(viewsets.ModelViewSet):
-    """Base viewset con permisos básicos y configuración común."""
-    permission_classes = [permissions.AllowAny]
-    # Nota: para entornos productivos con autenticación, cambiar a IsAuthenticated.
+    """Base viewset: exige sesión con rol; escriben administrador y operativo (ver permissions.py)."""
+    permission_classes = [RolePermission]
+
+
+class CatalogViewSet(BasePermissionViewSet):
+    """Catálogos y parámetros: todos los roles leen, solo el administrador escribe."""
+    permission_classes = [CatalogRolePermission]
 
 
 # =====================================================
 # === CATÁLOGOS Y CONFIGURACIÓN ========================
 # =====================================================
 
-class CampusViewSet(BasePermissionViewSet):
+class CampusViewSet(CatalogViewSet):
     queryset = Campus.objects.all()
     serializer_class = CampusSerializer
 
@@ -68,17 +75,17 @@ class PeriodViewSet(BasePermissionViewSet):
     serializer_class = PeriodSerializer
 
 
-class EmissionCategoryViewSet(BasePermissionViewSet):
+class EmissionCategoryViewSet(CatalogViewSet):
     queryset = EmissionCategory.objects.all()
     serializer_class = EmissionCategorySerializer
 
 
-class EmissionSourceViewSet(BasePermissionViewSet):
+class EmissionSourceViewSet(CatalogViewSet):
     queryset = EmissionSource.objects.select_related('category').all()
     serializer_class = EmissionSourceSerializer
 
 
-class EmissionFactorViewSet(BasePermissionViewSet):
+class EmissionFactorViewSet(CatalogViewSet):
     queryset = EmissionFactor.objects.select_related('source', 'source__category').all()
     serializer_class = EmissionFactorSerializer
 
@@ -106,7 +113,7 @@ class EmissionFactorViewSet(BasePermissionViewSet):
 class CalculationRunHistoryViewSet(viewsets.ReadOnlyModelViewSet):
     """Historical persisted calculation runs for audit and traceability."""
 
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [RolePermission]
     queryset = CalculationRun.objects.select_related('period', 'campus').prefetch_related('source_traces').all()
     serializer_class = CalculationRunSerializer
 
@@ -138,22 +145,22 @@ class CalculationRunHistoryViewSet(viewsets.ReadOnlyModelViewSet):
 # === CATÁLOGOS AUXILIARES =============================
 # =====================================================
 
-class FuelTypeViewSet(BasePermissionViewSet):
+class FuelTypeViewSet(CatalogViewSet):
     queryset = FuelType.objects.all()
     serializer_class = FuelTypeSerializer
 
 
-class WasteTypeViewSet(BasePermissionViewSet):
+class WasteTypeViewSet(CatalogViewSet):
     queryset = WasteType.objects.all()
     serializer_class = WasteTypeSerializer
 
 
-class ExtinguisherTypeViewSet(BasePermissionViewSet):
+class ExtinguisherTypeViewSet(CatalogViewSet):
     queryset = ExtinguisherType.objects.all()
     serializer_class = ExtinguisherTypeSerializer
 
 
-class PaperWeightCatalogViewSet(BasePermissionViewSet):
+class PaperWeightCatalogViewSet(CatalogViewSet):
     queryset = PaperWeightCatalog.objects.all()
     serializer_class = PaperWeightCatalogSerializer
 
@@ -243,7 +250,7 @@ class LubricantConsumptionViewSet(PeriodCampusFilterMixin, BasePermissionViewSet
 class CalculationRunView(APIView):
     """Backend-first, auditable inventory calculation endpoint."""
 
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [RolePermission]  # POST guarda una corrida: solo administrador y operativo
 
     @staticmethod
     def _parse_bool(value, default=True):

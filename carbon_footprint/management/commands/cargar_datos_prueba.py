@@ -14,7 +14,8 @@ Periodos que crea:
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from rest_framework.test import APIRequestFactory
+from django.contrib.auth.models import User
+from rest_framework.test import APIRequestFactory, force_authenticate
 
 from carbon_footprint.models import (
     CalculationRun,
@@ -252,6 +253,8 @@ class Command(BaseCommand):
     def _run_calculations(self, principal, norte, sur):
         factory = APIRequestFactory()
         view = CalculationRunView.as_view()
+        # Usuario en memoria (no se guarda) con rol de administrador, solo para llamar a la vista.
+        runner = User(username="cargar_datos_prueba", is_superuser=True)
         runs = [(_period(2022), None), (_period(2023), None)]
         runs += [(_period(2023), campus) for campus in (principal, norte, sur)]
         runs += [(_period(2024, month), None) for month in (1, 2, 3)]
@@ -261,7 +264,9 @@ class Command(BaseCommand):
             body = {"period_id": period.id, "include_traces": True}
             if campus:
                 body["campus_id"] = campus.id
-            response = view(factory.post("/api/calculation-runs/", body, format="json"))
+            request = factory.post("/api/calculation-runs/", body, format="json")
+            force_authenticate(request, user=runner)
+            response = view(request)
             totals = response.data["totals"]
             label = f"{period.year}" + (f"-{period.month:02d}" if period.month else " anual")
             label += f" · {campus.name if campus else 'Todas las sedes'}"

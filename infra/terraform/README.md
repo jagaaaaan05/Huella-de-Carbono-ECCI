@@ -76,8 +76,8 @@ empieza a cobrar de verdad.
 - **Arranque en frío**: la primera petición tras unos minutos sin uso tarda de 2 a 4 segundos.
 - **30 segundos por petición**: es el máximo que CloudFront espera. Los cálculos actuales tardan
   mucho menos.
-- **Sin WAF**: AWS WAF cobra unos 10 USD/mes y por eso no está. La API sigue abierta sin
-  autenticación (ver el diagnóstico), así que hay que agregarla antes de publicar producción.
+- **Sin WAF**: AWS WAF cobra unos 10 USD/mes y por eso no está. La aplicación ya exige
+  inicio de sesión y roles (README, sección 5.1), pero sin WAF queda expuesta a ataques de fuerza bruta.
 
 ## Estructura
 

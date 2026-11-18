@@ -49,7 +49,7 @@ GitHub Actions ──OIDC──► rol IAM de despliegue (push a ECR + reinicio 
   interrumpirlas con aviso de dos minutos; ECS lanza otra sola. Producción usa Fargate normal.
 - **WAF en producción**: bloquea a una IP que haga más de 100 escrituras (POST, PATCH, DELETE)
   o 1000 peticiones en 5 minutos, y aplica las reglas administradas de AWS contra ataques comunes.
-  Mientras la API no tenga autenticación es la principal barrera contra el abuso; no la reemplaza.
+  La API ya exige autenticación y roles; el WAF añade un límite contra abuso y fuerza bruta.
 - **ECS Exec**: permite abrir una consola dentro del contenedor (`aws ecs execute-command`) para
   cargar datos o crear el superusuario, sin abrir puertos ni usar llaves SSH. Requiere permiso IAM.
 - **Alarmas**: 5xx en el balanceador, ninguna tarea sana, base de datos con menos de 2 GB libres
@@ -152,5 +152,5 @@ Fargate normal, tiene WAF y crea el rol de despliegue.
 
 ## Pendiente antes de producción
 
-La infraestructura no corrige los hallazgos del diagnóstico. Antes de abrir producción hay que
-añadir autenticación a la API, porque hoy cualquier visitante puede modificar o borrar datos.
+La infraestructura no corrige los hallazgos del diagnóstico. La autenticación y los roles de la API ya están en el código (README, sección 5.1); antes de abrir producción
+falta crear los usuarios y definir una `DJANGO_SECRET_KEY` real.

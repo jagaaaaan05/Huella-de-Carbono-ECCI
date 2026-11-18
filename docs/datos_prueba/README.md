@@ -13,12 +13,12 @@ Este paquete permite probar **todas las funciones** de la app con datos realista
 | Periodo | Contenido | Neto esperado (t CO₂e) |
 |---|---|---|
 | 2022 anual | Datos reales de la herramienta Excel ECCI, Sede Principal, vuelos y remociones | **304,342** (bruto 309,987; remociones −5,645; biogénico 4,595) |
-| 2023 anual | Escenario completo en 3 sedes: gas natural, ACPM en galones y **litros**, GLP en kg, flota, procesos industriales, 4 tipos de extintor/refrigerante, lubricantes, electricidad, 10 vuelos (incluye uno de regreso a Bogotá), salidas de campo, bus/Transmilenio/taxi, hotel y alojamiento con desayuno, papel A4/Carta/Oficio y reciclado, residuos en kg y **toneladas**, 4 tratamientos, agua, remociones forestales, por aprovechamiento y entrada directa | **404,508** (todas las sedes) · Principal 281,958 · Norte 71,510 · Sur 40,965 |
+| 2023 anual | Escenario completo en 3 sedes: gas natural, ACPM en galones y **litros**, GLP en kg, flota, procesos industriales, 4 tipos de extintor/refrigerante, lubricantes, electricidad, 10 vuelos (incluye uno de regreso a Bogotá), salidas de campo, bus/Transmilenio/taxi, hotel y alojamiento con desayuno, papel A4/Carta/Oficio y reciclado, residuos en kg y **toneladas**, 4 tratamientos, agua, remociones forestales, por aprovechamiento y entrada directa | **404,602** (todas las sedes) · Principal 282,052 · Norte 71,510 · Sur 40,965 |
 | 2024-01/02/03 | Periodos **mensuales**: electricidad de 3 sedes, agua y papel | 20,793 · 22,169 · 22,912 |
 | 2024-03 | Incluye una remoción sin cantidad para ver una **advertencia** | 1 advertencia |
 | 2025 anual | Se crea al subir `subir_datos_2025.csv` desde la interfaz | **≈ 369,34** (369,45 si también subes el archivo con errores, que guarda 1 fila válida de 1000 kWh) |
 
-> La suma de las tres sedes 2023 (394,43) es menor que el total (404,508) porque los vuelos son institucionales y solo cuentan en "Todas las sedes". El agua se registra pero no suma al total (decisión del proyecto).
+> La suma de las tres sedes 2023 (394,53) es menor que el total (404,602) porque los vuelos son institucionales y solo cuentan en "Todas las sedes". El agua se registra pero no suma al total (decisión del proyecto).
 
 ## Pasos para probar en tu computador (Windows, PowerShell)
 
@@ -45,7 +45,7 @@ python manage.py runserver
 Abre http://127.0.0.1:8000/ y sigue este recorrido:
 
 1. **Huella → Resumen general**: elige *Anual 2022*, sede *Todas las sedes* y pulsa **Calcular inventario oficial**. Debe mostrar Huella neta **304.342**.
-2. Repite con *Anual 2023* (404.508) y luego con *Anual 2023 + Sede Norte* (71.510).
+2. Repite con *Anual 2023* (404.602) y luego con *Anual 2023 + Sede Norte* (71.510).
 3. Elige *Marzo 2024*: verás una advertencia por la remoción sin cantidad.
 4. **Gráficos**: barras de directas, indirectas y remociones del último cálculo.
 5. **Histórico de corridas** → *Actualizar historial*: aparecen las corridas del periodo elegido (las 8 creadas por el comando y las que hagas).
