@@ -1,12 +1,6 @@
-"""Inventory calculation service for auditable, backend-first GHG computation.
+"""Inventory calculation service for auditable, backend-first GHG computation."""
 
-Equations follow the ECCI corporate carbon footprint tool (Excel, 2024) and the
-2022 inventory report: per-gas emissions times AR6 GWP, biogenic CO2 from the
-10 % biofuel blend reported apart, and removals subtracted from the gross total.
-"""
-
-from dataclasses import dataclass, field
-from math import sqrt
+from dataclasses import dataclass
 
 from carbon_footprint.models import (
     ElectricityConsumption,
@@ -17,7 +11,6 @@ from carbon_footprint.models import (
     GroundTransportRecord,
     IndustrialProcessEmission,
     LodgingRecord,
-    LubricantConsumption,
     NaturalGasConsumption,
     PaperConsumption,
     RemovalRecord,
@@ -26,12 +19,11 @@ from carbon_footprint.models import (
     WaterConsumption,
 )
 
-from .emission_factors import factor_rows_to_payload, select_agent_rows, sibling_gas_rows
+from .emission_factors import factor_rows_to_payload, get_factor_rows
 from .emission_sources import (
     SOURCE_ELECTRICITY,
     SOURCE_FUGITIVE,
     SOURCE_INDUSTRIAL,
-    SOURCE_LUBRICANTS,
     SOURCE_MOBILE,
     SOURCE_PAPER,
     SOURCE_REMOVALS,
@@ -40,8 +32,8 @@ from .emission_sources import (
     SOURCE_WASTE,
     SOURCE_WATER,
 )
-from .formulas_engine import gas_factor_to_tco2e, removals_to_negative
-from .gases_catalog import DEFAULT_METHOD_PROFILE, is_biogenic, resolve_gwp
+from .formulas_engine import aggregate_tco2e, gas_factor_to_tco2e, removals_to_negative
+from .gases_catalog import DEFAULT_METHOD_PROFILE, resolve_gwp
 from .uncertainty_module import inventory_uncertainty, source_uncertainty
 from .units_catalog import convert_value, normalize_unit
 from .validation_engine import validate_non_negative
@@ -55,64 +47,10 @@ class SourceCalcResult:
     uncertainty_pct: float
     traces: list[dict]
     warnings: list[str]
-    biogenic_tco2e: float = 0.0
-    by_gas: dict = field(default_factory=dict)
-
-
-@dataclass
-class RowsCalc:
-    """Result of applying one agent's gas rows to one activity value."""
-    total_tco2e: float
-    biogenic_tco2e: float
-    uncertainty_pct: float
-    traces: list[dict]
-    warnings: list[str]
-    by_gas: dict
-
-
-class SourceAccumulator:
-    """Collects per-record results of one emission source."""
-
-    def __init__(self, source_code: str, source_name: str):
-        self.source_code = source_code
-        self.source_name = source_name
-        self.total = 0.0
-        self.biogenic = 0.0
-        self.weighted: list[tuple[float, float]] = []
-        self.traces: list[dict] = []
-        self.warnings: list[str] = []
-        self.by_gas: dict[str, float] = {}
-
-    def add(self, record_id, record_type: str, calc: RowsCalc):
-        self.total += calc.total_tco2e
-        self.biogenic += calc.biogenic_tco2e
-        self.weighted.append((calc.total_tco2e, calc.uncertainty_pct))
-        self.traces.append({"record_id": record_id, "record_type": record_type, "items": calc.traces})
-        self.warnings.extend(calc.warnings)
-        for gas, value in calc.by_gas.items():
-            self.by_gas[gas] = self.by_gas.get(gas, 0.0) + value
-
-    def result(self) -> SourceCalcResult:
-        return SourceCalcResult(
-            source_code=self.source_code,
-            source_name=self.source_name,
-            total_tco2e=self.total,
-            uncertainty_pct=inventory_uncertainty(self.weighted),
-            traces=self.traces,
-            warnings=self.warnings,
-            biogenic_tco2e=self.biogenic,
-            by_gas=self.by_gas,
-        )
 
 
 def _apply_campus_filter(queryset, campus_id: int | None):
     return queryset.filter(campus_id=campus_id) if campus_id else queryset
-
-
-def _keyword_hints(text: str | None, keywords: list[tuple[str, str]]) -> list[str]:
-    """Map words found in a free-text description to catalog agent names."""
-    lowered = (text or "").lower()
-    return [agent for word, agent in keywords if word in lowered]
 
 
 def _calc_from_factor_rows(
@@ -124,14 +62,11 @@ def _calc_from_factor_rows(
     formula_code: str = "gas_factor_to_tco2e",
     activity_variable: str = "activity",
     factor_selection_policy: str = "auto",
-    activity_unc_pct: float = 0.0,
-) -> RowsCalc:
-    total = 0.0
-    biogenic = 0.0
+):
+    contributions = []
     traces = []
+    factor_uncs = []
     warnings = []
-    by_gas: dict[str, float] = {}
-    weighted = []
 
     for row in factor_rows_payload:
         factor_unit = row["unit"]
@@ -153,14 +88,8 @@ def _calc_from_factor_rows(
             explicit_gwp=row.get("gwp_100yr"),
         )
         contribution = gas_factor_to_tco2e(normalized_activity, row["factor_value"], gwp)
-        biogenic_row = is_biogenic(gas)
-        if biogenic_row:
-            biogenic += contribution
-        else:
-            total += contribution
-            # Excel: per-gas RSS of activity and factor uncertainty, weighted by emissions.
-            weighted.append((contribution, source_uncertainty(activity_unc_pct, row.get("uncertainty_pct") or 0.0)))
-        by_gas[gas] = by_gas.get(gas, 0.0) + contribution
+        contributions.append(contribution)
+        factor_uncs.append(row.get("uncertainty_pct") or 0.0)
 
         traces.append(
             {
@@ -172,7 +101,6 @@ def _calc_from_factor_rows(
                 },
                 "gas": gas,
                 "gwp": gwp,
-                "biogenic": biogenic_row,
                 "activity_input": {
                     "value": activity_value,
                     "unit": activity_unit,
@@ -192,54 +120,42 @@ def _calc_from_factor_rows(
             }
         )
 
-    return RowsCalc(
-        total_tco2e=total,
-        biogenic_tco2e=biogenic,
-        uncertainty_pct=inventory_uncertainty(weighted),
-        traces=traces,
-        warnings=warnings,
-        by_gas=by_gas,
-    )
+    avg_factor_unc = (sum(factor_uncs) / len(factor_uncs)) if factor_uncs else 0.0
+    return aggregate_tco2e(contributions), traces, warnings, avg_factor_unc
+
+
+def _record_emission_factor_payload(record):
+    emission_factor = getattr(record, "emission_factor", None)
+    if not emission_factor:
+        return None
+    return {
+        "id": emission_factor.id,
+        "agent": emission_factor.agent,
+        "gas": emission_factor.gas,
+        "factor_value": emission_factor.factor_value,
+        "unit": normalize_unit(emission_factor.unit),
+        "raw_unit": emission_factor.unit,
+        "gwp_100yr": emission_factor.gwp_100yr,
+        "source_ref": emission_factor.source_ref,
+        "year_applic": emission_factor.year_applic,
+        "uncertainty_pct": emission_factor.uncertainty_pct,
+    }
 
 
 def _resolve_rows_for_record(record, source_code: str, year: int, hints: list[str]):
-    explicit = getattr(record, "emission_factor", None)
+    explicit = _record_emission_factor_payload(record)
     if explicit:
-        return factor_rows_to_payload(sibling_gas_rows(explicit)), "record_explicit_factor"
-    rows, matched_hint = select_agent_rows(source_code=source_code, year=year, hints=hints)
-    policy = "source_catalog_hint" if matched_hint else "source_catalog_single_agent"
-    return factor_rows_to_payload(rows), policy
+        return [explicit], "record_explicit_factor"
+    return _resolve_rows_with_fallback(source_code=source_code, year=year, hints=hints), "source_catalog_auto"
 
 
-def _calc_record(
-    acc: SourceAccumulator,
-    record,
-    record_type: str,
-    value: float,
-    unit: str,
-    year: int,
-    hints: list[str],
-    method_profile: str,
-    formula_code: str,
-    activity_variable: str,
-    activity_unc_pct: float,
-):
-    rows, factor_policy = _resolve_rows_for_record(record, acc.source_code, year, hints)
-    if not rows:
-        acc.warnings.append(f"No emission factor found for {record_type} record {record.id}.")
-        return
-    calc = _calc_from_factor_rows(
-        source_code=acc.source_code,
-        activity_value=value,
-        activity_unit=unit,
-        factor_rows_payload=rows,
-        method_profile=method_profile,
-        formula_code=formula_code,
-        activity_variable=activity_variable,
-        factor_selection_policy=factor_policy,
-        activity_unc_pct=activity_unc_pct,
-    )
-    acc.add(record.id, record_type, calc)
+def _resolve_rows_with_fallback(source_code: str, year: int, hints: list[str]):
+    for hint in hints:
+        rows = get_factor_rows(source_code=source_code, year=year, agent_hint=hint)
+        if rows.exists():
+            return factor_rows_to_payload(rows)
+    rows = get_factor_rows(source_code=source_code, year=year)
+    return factor_rows_to_payload(rows)
 
 
 def _calculate_electricity(period_id: int, campus_id: int | None, method_profile: str):
@@ -247,18 +163,48 @@ def _calculate_electricity(period_id: int, campus_id: int | None, method_profile
         ElectricityConsumption.objects.filter(period_id=period_id).select_related("period", "emission_factor"),
         campus_id,
     )
-    acc = SourceAccumulator(SOURCE_ELECTRICITY, "Electricidad")
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
+
     for record in records:
-        acc.warnings.extend(validate_non_negative(record.kwh, "Electricity kWh"))
-        _calc_record(
-            acc, record, "electricity", record.kwh, "kwh", record.period.year,
+        record_warnings = validate_non_negative(record.kwh, "Electricity kWh")
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_ELECTRICITY,
+            year=record.period.year,
             hints=["Electricidad", "UPME", "XM"],
+        )
+        if not rows:
+            warnings.append("No emission factor found for electricity.")
+            continue
+
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_ELECTRICITY,
+            activity_value=record.kwh,
+            activity_unit="kwh",
+            factor_rows_payload=rows,
             method_profile=method_profile,
             formula_code="electricity_activity_x_factor",
             activity_variable="consumo_kwh",
-            activity_unc_pct=1.0,
+            factor_selection_policy=factor_policy,
         )
-    return acc.result()
+        total += calc
+        source_unc = source_uncertainty(1.0, avg_factor_unc)
+        weighted.append((calc, source_unc))
+        traces.append({"record_id": record.id, "record_type": "electricity", "items": row_traces})
+        warnings.extend(record_warnings)
+        warnings.extend(row_warnings)
+
+    return SourceCalcResult(
+        source_code=SOURCE_ELECTRICITY,
+        source_name="Electricidad",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
+    )
 
 
 def _calculate_stationary(period_id: int, campus_id: int | None, method_profile: str):
@@ -270,29 +216,72 @@ def _calculate_stationary(period_id: int, campus_id: int | None, method_profile:
         FuelConsumption.objects.filter(period_id=period_id).select_related("period", "fuel_type", "emission_factor"),
         campus_id,
     )
-    acc = SourceAccumulator(SOURCE_STATIONARY, "Combustion estacionaria")
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
 
     for record in gas_records:
-        _calc_record(
-            acc, record, "natural_gas", record.m3, "m3", record.period.year,
-            hints=["Gas natural", record.fuel_type.description, record.fuel_type.fuel_code],
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_STATIONARY,
+            year=record.period.year,
+            hints=[record.fuel_type.description, "Gas natural", record.fuel_type.fuel_code],
+        )
+        if not rows:
+            warnings.append("No emission factor found for natural gas consumption.")
+            continue
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_STATIONARY,
+            activity_value=record.m3,
+            activity_unit="m3",
+            factor_rows_payload=rows,
             method_profile=method_profile,
             formula_code="stationary_combustion",
             activity_variable="m3",
-            activity_unc_pct=3.0,
+            factor_selection_policy=factor_policy,
         )
+        total += calc
+        source_unc = source_uncertainty(3.0, avg_factor_unc)
+        weighted.append((calc, source_unc))
+        traces.append({"record_id": record.id, "record_type": "natural_gas", "items": row_traces})
+        warnings.extend(row_warnings)
 
     for record in fuel_records:
-        _calc_record(
-            acc, record, "fuel_stationary", record.amount, normalize_unit(record.unit) or "gal", record.period.year,
+        unit = normalize_unit(record.unit) or "l"
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_STATIONARY,
+            year=record.period.year,
             hints=[record.fuel_type.description, record.fuel_type.fuel_code],
+        )
+        if not rows:
+            warnings.append("No emission factor found for stationary fuel consumption.")
+            continue
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_STATIONARY,
+            activity_value=record.amount,
+            activity_unit=unit,
+            factor_rows_payload=rows,
             method_profile=method_profile,
             formula_code="stationary_combustion",
             activity_variable="amount",
-            activity_unc_pct=0.5,
+            factor_selection_policy=factor_policy,
         )
+        total += calc
+        source_unc = source_uncertainty(0.5, avg_factor_unc)
+        weighted.append((calc, source_unc))
+        traces.append({"record_id": record.id, "record_type": "fuel_stationary", "items": row_traces})
+        warnings.extend(row_warnings)
 
-    return acc.result()
+    return SourceCalcResult(
+        source_code=SOURCE_STATIONARY,
+        source_name="Combustion estacionaria",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
+    )
 
 
 def _calculate_mobile(period_id: int, campus_id: int | None, method_profile: str):
@@ -300,54 +289,46 @@ def _calculate_mobile(period_id: int, campus_id: int | None, method_profile: str
         VehicleFleetConsumption.objects.filter(period_id=period_id).select_related("period", "fuel_type", "emission_factor"),
         campus_id,
     )
-    acc = SourceAccumulator(SOURCE_MOBILE, "Combustion movil")
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
+
     for record in records:
-        _calc_record(
-            acc, record, "mobile_fleet", record.amount, normalize_unit(record.unit) or "gal", record.period.year,
+        unit = normalize_unit(record.unit) or "l"
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_MOBILE,
+            year=record.period.year,
             hints=[record.fuel_type.description, record.fuel_type.fuel_code],
+        )
+        if not rows:
+            warnings.append("No emission factor found for mobile fuel consumption.")
+            continue
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_MOBILE,
+            activity_value=record.amount,
+            activity_unit=unit,
+            factor_rows_payload=rows,
             method_profile=method_profile,
             formula_code="mobile_combustion",
             activity_variable="amount",
-            activity_unc_pct=0.5,
+            factor_selection_policy=factor_policy,
         )
-    return acc.result()
+        total += calc
+        source_unc = source_uncertainty(0.5, avg_factor_unc)
+        weighted.append((calc, source_unc))
+        traces.append({"record_id": record.id, "record_type": "mobile_fleet", "items": row_traces})
+        warnings.extend(row_warnings)
 
-
-def _calculate_industrial(period_id: int, campus_id: int | None, method_profile: str):
-    records = _apply_campus_filter(
-        IndustrialProcessEmission.objects.filter(period_id=period_id).select_related("period", "emission_factor"),
-        campus_id,
+    return SourceCalcResult(
+        source_code=SOURCE_MOBILE,
+        source_name="Combustion movil",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
     )
-    acc = SourceAccumulator(SOURCE_INDUSTRIAL, "Procesos industriales")
-    for record in records:
-        _calc_record(
-            acc, record, "industrial_process", record.activity, normalize_unit(record.unit) or "t", record.period.year,
-            hints=[record.process_type, record.description],
-            method_profile=method_profile,
-            formula_code="industrial_process_q_x_factor",
-            activity_variable="activity",
-            activity_unc_pct=1.0,
-        )
-    return acc.result()
-
-
-def _calculate_lubricants(period_id: int, campus_id: int | None, method_profile: str):
-    records = _apply_campus_filter(
-        LubricantConsumption.objects.filter(period_id=period_id).select_related("period", "emission_factor"),
-        campus_id,
-    )
-    acc = SourceAccumulator(SOURCE_LUBRICANTS, "Lubricantes")
-    for record in records:
-        hints = _keyword_hints(record.description, [("grasa", "Grasa lubricante"), ("aceite", "Aceites lubricantes")])
-        _calc_record(
-            acc, record, "lubricant", record.amount, normalize_unit(record.unit) or "gal", record.period.year,
-            hints=hints + [record.description, "Aceites lubricantes"],
-            method_profile=method_profile,
-            formula_code="lubricant_amount_x_factor",
-            activity_variable="amount",
-            activity_unc_pct=1.0,
-        )
-    return acc.result()
 
 
 def _calculate_fugitive(period_id: int, campus_id: int | None, method_profile: str):
@@ -355,7 +336,10 @@ def _calculate_fugitive(period_id: int, campus_id: int | None, method_profile: s
         ExtinguisherRefill.objects.filter(period_id=period_id).select_related("ext_type", "period", "emission_factor"),
         campus_id,
     )
-    acc = SourceAccumulator(SOURCE_FUGITIVE, "Emisiones fugitivas")
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
 
     for record in records:
         activity_unit = normalize_unit(record.unit) or "kg"
@@ -366,58 +350,53 @@ def _calculate_fugitive(period_id: int, campus_id: int | None, method_profile: s
             hints=[record.ext_type.description, record.ext_type.ext_code],
         )
 
-        # Usual case: mass of the agent times its GWP from the extinguisher catalog.
+        # Fallback to extinguisher catalog GWP if no factor row exists.
         if not rows:
             gwp = record.ext_type.gwp_100yr or resolve_gwp(
                 gas=record.ext_type.ext_code,
                 source_code=SOURCE_FUGITIVE,
                 method_profile=method_profile,
             )
-            try:
-                amount_kg = convert_value(record.amount, activity_unit, "kg")
-            except ValueError:
-                amount_kg = record.amount
-            contribution = gas_factor_to_tco2e(amount_kg, 1.0, gwp)
-            calc = RowsCalc(
-                total_tco2e=contribution,
-                biogenic_tco2e=0.0,
-                uncertainty_pct=source_uncertainty(0.1, 0.0),
-                traces=[
-                    {
-                        "gas": record.ext_type.ext_code,
-                        "gwp": gwp,
-                        "biogenic": False,
-                        "formula": {
-                            "code": "fugitive_mass_x_gwp",
-                            "method_profile": method_profile,
-                            "activity_variable": "amount",
-                            "factor_selection_policy": "extinguisher_type_gwp",
-                        },
-                        "activity_input": {
-                            "value": record.amount,
-                            "unit": activity_unit,
-                            "normalized_to_factor_unit": amount_kg,
-                            "factor_unit": "kg",
-                        },
-                        "factor": {
-                            "id": None,
-                            "agent": record.ext_type.description,
-                            "value": 1.0,
-                            "unit": "kg",
-                            "source_ref": "extinguisher_type_gwp",
-                            "year_applic": record.period.year,
-                            "uncertainty_pct": None,
-                        },
-                        "result_tco2e": contribution,
-                    }
-                ],
-                warnings=[],
-                by_gas={record.ext_type.ext_code: contribution},
+            contribution = gas_factor_to_tco2e(record.amount, 1.0, gwp)
+            traces.append(
+                {
+                    "record_id": record.id,
+                    "record_type": "extinguisher_refill",
+                    "items": [
+                        {
+                            "gas": record.ext_type.ext_code,
+                            "gwp": gwp,
+                            "formula": {
+                                "code": "fugitive_mass_x_gwp",
+                                "method_profile": method_profile,
+                                "activity_variable": "amount",
+                                "factor_selection_policy": "extinguisher_type_gwp_fallback",
+                            },
+                            "activity_input": {
+                                "value": record.amount,
+                                "unit": activity_unit,
+                                "normalized_to_factor_unit": record.amount,
+                                "factor_unit": "kg",
+                            },
+                            "factor": {
+                                "id": None,
+                                "agent": record.ext_type.description,
+                                "value": 1.0,
+                                "unit": "kg",
+                                "source_ref": "extinguisher_type_gwp_fallback",
+                                "year_applic": record.period.year,
+                                "uncertainty_pct": None,
+                            },
+                            "result_tco2e": contribution,
+                        }
+                    ],
+                }
             )
-            acc.add(record.id, "extinguisher_refill", calc)
+            total += contribution
+            weighted.append((contribution, source_uncertainty(0.1, 0.0)))
             continue
 
-        calc = _calc_from_factor_rows(
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
             source_code=SOURCE_FUGITIVE,
             activity_value=record.amount,
             activity_unit=activity_unit,
@@ -426,11 +405,21 @@ def _calculate_fugitive(period_id: int, campus_id: int | None, method_profile: s
             formula_code="fugitive_mass_x_gwp",
             activity_variable="amount",
             factor_selection_policy=factor_policy,
-            activity_unc_pct=0.1,
         )
-        acc.add(record.id, "extinguisher_refill", calc)
+        total += calc
+        source_unc = source_uncertainty(0.1, avg_factor_unc)
+        weighted.append((calc, source_unc))
+        traces.append({"record_id": record.id, "record_type": "extinguisher_refill", "items": row_traces})
+        warnings.extend(row_warnings)
 
-    return acc.result()
+    return SourceCalcResult(
+        source_code=SOURCE_FUGITIVE,
+        source_name="Emisiones fugitivas",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
+    )
 
 
 def _calculate_waste(period_id: int, campus_id: int | None, method_profile: str):
@@ -438,41 +427,47 @@ def _calculate_waste(period_id: int, campus_id: int | None, method_profile: str)
         WasteRecord.objects.filter(period_id=period_id).select_related("period", "waste_type", "emission_factor"),
         campus_id,
     )
-    acc = SourceAccumulator(SOURCE_WASTE, "Residuos")
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
+
     for record in records:
-        _calc_record(
-            acc, record, "waste", record.amount, normalize_unit(record.unit) or "kg", record.period.year,
+        unit = normalize_unit(record.unit) or "kg"
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_WASTE,
+            year=record.period.year,
             hints=[record.waste_type.treatment or "", record.waste_type.description],
+        )
+        if not rows:
+            warnings.append("No emission factor found for waste record.")
+            continue
+
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_WASTE,
+            activity_value=record.amount,
+            activity_unit=unit,
+            factor_rows_payload=rows,
             method_profile=method_profile,
             formula_code="waste_activity_x_factor",
             activity_variable="amount",
-            activity_unc_pct=0.1,
+            factor_selection_policy=factor_policy,
         )
-    return acc.result()
+        total += calc
+        source_unc = source_uncertainty(0.1, avg_factor_unc)
+        weighted.append((calc, source_unc))
+        traces.append({"record_id": record.id, "record_type": "waste", "items": row_traces})
+        warnings.extend(row_warnings)
 
-
-TRANSPORT_MODE_KEYWORDS = [
-    ("transmilenio", "Transmilenio (pasajero-km)"),
-    ("moto", "Motocicleta (pasajero-km)"),
-    ("taxi", "Carro/taxi (pasajero-km)"),
-    ("carro", "Carro/taxi (pasajero-km)"),
-    ("bus", "Bus/SITP/Intermunicipal (pasajero-km)"),
-    ("sitp", "Bus/SITP/Intermunicipal (pasajero-km)"),
-    ("intermunicipal", "Bus/SITP/Intermunicipal (pasajero-km)"),
-]
-
-LODGING_KEYWORDS = [
-    ("desayuno", "Hospedaje alojamiento y desayuno"),
-    ("b&b", "Hospedaje alojamiento y desayuno"),
-    ("hotel", "Hospedaje hotel"),
-]
-
-
-def _flight_hints(flight) -> list[str]:
-    trip = "Ida y regreso" if flight.round_trip else "Un trayecto"
-    origin, destination = flight.origin.strip(), flight.destination.strip()
-    # The ICAO table is keyed Bogotá - <city>; a flight back to Bogotá uses the same route.
-    return [f"Vuelo {origin} - {destination} ({trip})", f"Vuelo {destination} - {origin} ({trip})"]
+    return SourceCalcResult(
+        source_code=SOURCE_WASTE,
+        source_name="Residuos",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
+    )
 
 
 def _calculate_transport(period_id: int, campus_id: int | None, method_profile: str):
@@ -488,55 +483,91 @@ def _calculate_transport(period_id: int, campus_id: int | None, method_profile: 
         LodgingRecord.objects.filter(period_id=period_id).select_related("period", "emission_factor"),
         campus_id,
     )
-    # Flights are institution-wide (no campus), so they only count in whole-university runs.
-    flight_records = (
-        Flight.objects.filter(period_id=period_id).select_related("period", "emission_factor")
-        if not campus_id
-        else Flight.objects.none()
-    )
-    acc = SourceAccumulator(SOURCE_TRANSPORT_LODGING, "Transporte y hospedaje")
+    flight_records = Flight.objects.filter(period_id=period_id).select_related("period", "emission_factor")
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
 
-    for record in flight_records:
-        _calc_record(
-            acc, record, "flight", record.passengers, "viaje", record.period.year,
-            hints=_flight_hints(record),
-            method_profile=method_profile,
-            formula_code="flight_passengers_x_route_factor",
-            activity_variable="passengers",
-            activity_unc_pct=0.5,
+    def calc_generic(record, record_type: str, value: float, unit: str, year: int, hints: list[str], activity_variable: str):
+        nonlocal total
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_TRANSPORT_LODGING,
+            year=year,
+            hints=hints,
         )
+        if not rows:
+            warnings.append(f"No emission factor found for {record_type} record.")
+            return
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_TRANSPORT_LODGING,
+            activity_value=value,
+            activity_unit=unit,
+            factor_rows_payload=rows,
+            method_profile=method_profile,
+            formula_code="transport_or_lodging_activity_x_factor",
+            activity_variable=activity_variable,
+            factor_selection_policy=factor_policy,
+        )
+        total += calc
+        weighted.append((calc, source_uncertainty(0.5, avg_factor_unc)))
+        traces.append({"record_id": record.id, "record_type": record_type, "items": row_traces})
+        warnings.extend(row_warnings)
 
     for record in practice_records:
-        _calc_record(
-            acc, record, "field_practice", record.total_km, "km", record.period.year,
-            hints=[record.description or "", "Salida de campo"],
-            method_profile=method_profile,
-            formula_code="field_trip_km_over_yield_x_fuel_factor",
+        calc_generic(
+            record=record,
+            record_type="field_practice",
+            value=record.total_km,
+            unit="km",
+            year=record.period.year,
+            hints=["Transporte", "practicas"],
             activity_variable="total_km",
-            activity_unc_pct=0.5,
         )
 
     for record in ground_records:
-        _calc_record(
-            acc, record, "ground_transport", record.amount, record.unit, record.period.year,
-            hints=[record.description] + _keyword_hints(record.description, TRANSPORT_MODE_KEYWORDS),
-            method_profile=method_profile,
-            formula_code="transport_activity_x_factor",
+        calc_generic(
+            record=record,
+            record_type="ground_transport",
+            value=record.amount,
+            unit=record.unit,
+            year=record.period.year,
+            hints=[record.description, "Transporte terrestre"],
             activity_variable="amount",
-            activity_unc_pct=0.5,
         )
 
     for record in lodging_records:
-        _calc_record(
-            acc, record, "lodging", record.nights, "nights", record.period.year,
-            hints=_keyword_hints(record.description, LODGING_KEYWORDS) + ["Hospedaje hotel"],
-            method_profile=method_profile,
-            formula_code="lodging_nights_x_factor",
+        calc_generic(
+            record=record,
+            record_type="lodging",
+            value=record.nights,
+            unit="nights",
+            year=record.period.year,
+            hints=["Hospedaje", record.description],
             activity_variable="nights",
-            activity_unc_pct=0.5,
         )
 
-    return acc.result()
+    for record in flight_records:
+        pax_km = (record.km or 0.0) * record.passengers
+        calc_generic(
+            record=record,
+            record_type="flight",
+            value=pax_km,
+            unit="pax-km",
+            year=record.period.year,
+            hints=["Vuelo", "Aéreo", "ICAO", record.description or ""],
+            activity_variable="pax_km",
+        )
+
+    return SourceCalcResult(
+        source_code=SOURCE_TRANSPORT_LODGING,
+        source_name="Transporte y hospedaje",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
+    )
 
 
 def _calculate_paper(period_id: int, campus_id: int | None, method_profile: str):
@@ -544,44 +575,146 @@ def _calculate_paper(period_id: int, campus_id: int | None, method_profile: str)
         PaperConsumption.objects.filter(period_id=period_id).select_related("period", "size", "emission_factor"),
         campus_id,
     )
-    acc = SourceAccumulator(SOURCE_PAPER, "Consumo de papel")
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
+
     for record in records:
         paper_kg = record.reams * record.size.kg_per_ream
-        _calc_record(
-            acc, record, "paper", paper_kg, "kg", record.period.year,
-            hints=["Papel reciclado" if record.recycled else "Papel bond", "Papel"],
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_PAPER,
+            year=record.period.year,
+            hints=[record.size.size, "Papel"],
+        )
+        if not rows:
+            warnings.append("No emission factor found for paper consumption.")
+            continue
+
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_PAPER,
+            activity_value=paper_kg,
+            activity_unit="kg",
+            factor_rows_payload=rows,
             method_profile=method_profile,
             formula_code="paper_consumption",
             activity_variable="paper_kg",
-            activity_unc_pct=1.0,
+            factor_selection_policy=factor_policy,
         )
-    return acc.result()
+        total += calc
+        weighted.append((calc, source_uncertainty(10.0, avg_factor_unc)))
+        traces.append({"record_id": record.id, "record_type": "paper", "items": row_traces})
+        warnings.extend(row_warnings)
+
+    return SourceCalcResult(
+        source_code=SOURCE_PAPER,
+        source_name="Consumo de papel",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
+    )
+
+
+def _calculate_industrial(period_id: int, campus_id: int | None, method_profile: str):
+    records = _apply_campus_filter(
+        IndustrialProcessEmission.objects.filter(period_id=period_id).select_related("period", "emission_factor"),
+        campus_id,
+    )
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
+
+    for record in records:
+        unit = normalize_unit(record.unit) or "kg"
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_INDUSTRIAL,
+            year=record.period.year,
+            hints=[record.process_type, record.description],
+        )
+        if not rows:
+            warnings.append(f"No emission factor found for industrial process '{record.description}'.")
+            continue
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_INDUSTRIAL,
+            activity_value=record.activity,
+            activity_unit=unit,
+            factor_rows_payload=rows,
+            method_profile=method_profile,
+            formula_code="industrial_process_activity_x_factor",
+            activity_variable="activity",
+            factor_selection_policy=factor_policy,
+        )
+        total += calc
+        source_unc = source_uncertainty(0.5, avg_factor_unc)
+        weighted.append((calc, source_unc))
+        traces.append({"record_id": record.id, "record_type": "industrial_process", "items": row_traces})
+        warnings.extend(row_warnings)
+
+    return SourceCalcResult(
+        source_code=SOURCE_INDUSTRIAL,
+        source_name="Procesos industriales",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
+    )
 
 
 def _calculate_water(period_id: int, campus_id: int | None, method_profile: str):
-    # Not part of the ECCI Excel tool, so it is kept out of the inventory total (decision 2026-10-18).
-    # Records are still stored; call this function explicitly to estimate water emissions.
     records = _apply_campus_filter(
         WaterConsumption.objects.filter(period_id=period_id).select_related("period", "emission_factor"),
         campus_id,
     )
-    acc = SourceAccumulator(SOURCE_WATER, "Consumo de agua potable")
+    traces = []
+    warnings = []
+    total = 0.0
+    weighted = []
+
     for record in records:
-        acc.warnings.extend(validate_non_negative(record.m3, "Water m3"))
-        _calc_record(
-            acc, record, "water", record.m3, "m3", record.period.year,
-            hints=["Agua potable", "Agua"],
+        record_warnings = validate_non_negative(record.m3, "Water m3")
+        rows, factor_policy = _resolve_rows_for_record(
+            record=record,
+            source_code=SOURCE_WATER,
+            year=record.period.year,
+            hints=["Agua", "Agua potable", "EAAB"],
+        )
+        if not rows:
+            warnings.append("No emission factor found for water consumption.")
+            continue
+        calc, row_traces, row_warnings, avg_factor_unc = _calc_from_factor_rows(
+            source_code=SOURCE_WATER,
+            activity_value=record.m3,
+            activity_unit="m3",
+            factor_rows_payload=rows,
             method_profile=method_profile,
             formula_code="water_activity_x_factor",
             activity_variable="m3",
-            activity_unc_pct=5.0,
+            factor_selection_policy=factor_policy,
         )
-    return acc.result()
+        total += calc
+        source_unc = source_uncertainty(5.0, avg_factor_unc)
+        weighted.append((calc, source_unc))
+        traces.append({"record_id": record.id, "record_type": "water", "items": row_traces})
+        warnings.extend(record_warnings)
+        warnings.extend(row_warnings)
+
+    return SourceCalcResult(
+        source_code=SOURCE_WATER,
+        source_name="Consumo de agua potable",
+        total_tco2e=total,
+        uncertainty_pct=inventory_uncertainty(weighted),
+        traces=traces,
+        warnings=warnings,
+    )
 
 
-def _calculate_removals(period_id: int, campus_id: int | None, method_profile: str = DEFAULT_METHOD_PROFILE):
+def _calculate_removals(period_id: int, campus_id: int | None):
     records = _apply_campus_filter(
-        RemovalRecord.objects.filter(period_id=period_id).select_related("period", "emission_factor"),
+        RemovalRecord.objects.filter(period_id=period_id),
         campus_id,
     )
     traces = []
@@ -590,48 +723,24 @@ def _calculate_removals(period_id: int, campus_id: int | None, method_profile: s
     weighted = []
 
     for record in records:
-        # Calculated removal: trees x capture per tree, or recovered kg x CH4 avoided x GWP.
-        if record.activity_value is not None:
-            rows, factor_policy = _resolve_rows_for_record(
-                record, SOURCE_REMOVALS, record.period.year, hints=[record.description or "", record.rtype]
-            )
-            if not rows:
-                warnings.append(f"No removal factor found for removal record {record.id}.")
-                continue
-            calc = _calc_from_factor_rows(
-                source_code=SOURCE_REMOVALS,
-                activity_value=record.activity_value,
-                activity_unit=record.activity_unit or rows[0]["unit"],
-                factor_rows_payload=rows,
-                method_profile=method_profile,
-                formula_code="removal_activity_x_factor",
-                activity_variable="activity_value",
-                factor_selection_policy=factor_policy,
-            )
-            warnings.extend(calc.warnings)
-            contribution = removals_to_negative(calc.total_tco2e)
-            items = calc.traces
-            unc = calc.uncertainty_pct
-        else:
-            if record.tco2e is None:
-                warnings.append(f"Removal record {record.id} has neither activity nor tCO2e.")
-                continue
-            warnings.extend(validate_non_negative(record.tco2e, "Removal tCO2e"))
-            contribution = removals_to_negative(record.tco2e)
-            items = [{"formula": "removals_to_negative", "input_tco2e": record.tco2e}]
-            unc = source_uncertainty(0.1, 0.0)
-
+        warnings.extend(validate_non_negative(record.tco2e, "Removal tCO2e"))
+        contribution = removals_to_negative(record.tco2e)
         total_negative += contribution
         traces.append(
             {
                 "record_id": record.id,
                 "record_type": "removal",
-                "rtype": record.rtype,
-                "result_tco2e": contribution,
-                "items": items,
+                "items": [
+                    {
+                        "formula": "removals_to_negative",
+                        "input_tco2e": record.tco2e,
+                        "result_tco2e": contribution,
+                        "rtype": record.rtype,
+                    }
+                ],
             }
         )
-        weighted.append((abs(contribution), unc))
+        weighted.append((abs(contribution), source_uncertainty(0.1, 0.0)))
 
     return SourceCalcResult(
         source_code=SOURCE_REMOVALS,
@@ -655,23 +764,17 @@ def calculate_inventory_run(
         _calculate_mobile(period_id, campus_id, method_profile),
         _calculate_industrial(period_id, campus_id, method_profile),
         _calculate_fugitive(period_id, campus_id, method_profile),
-        _calculate_lubricants(period_id, campus_id, method_profile),
         _calculate_electricity(period_id, campus_id, method_profile),
         _calculate_transport(period_id, campus_id, method_profile),
         _calculate_paper(period_id, campus_id, method_profile),
         _calculate_waste(period_id, campus_id, method_profile),
-        _calculate_removals(period_id, campus_id, method_profile),
+        _calculate_water(period_id, campus_id, method_profile),
+        _calculate_removals(period_id, campus_id),
     ]
 
     gross_total = sum(result.total_tco2e for result in source_results if result.source_code != SOURCE_REMOVALS)
     removals_total = sum(result.total_tco2e for result in source_results if result.source_code == SOURCE_REMOVALS)
     net_total = gross_total + removals_total
-    biogenic_total = sum(result.biogenic_tco2e for result in source_results)
-
-    gas_breakdown: dict[str, float] = {}
-    for result in source_results:
-        for gas, value in result.by_gas.items():
-            gas_breakdown[gas] = gas_breakdown.get(gas, 0.0) + value
 
     weighted_unc = [
         (abs(result.total_tco2e), result.uncertainty_pct)
@@ -688,18 +791,14 @@ def calculate_inventory_run(
             "gross_tco2e": gross_total,
             "removals_tco2e": removals_total,
             "net_tco2e": net_total,
-            "biogenic_tco2e": biogenic_total,
             "uncertainty_pct": run_uncertainty,
-            "gas_breakdown": gas_breakdown,
         },
         "sources": [
             {
                 "source_code": result.source_code,
                 "source_name": result.source_name,
                 "total_tco2e": result.total_tco2e,
-                "biogenic_tco2e": result.biogenic_tco2e,
                 "uncertainty_pct": result.uncertainty_pct,
-                "gas_breakdown": result.by_gas,
                 "warnings": result.warnings,
                 "traces": result.traces if include_traces else [],
             }

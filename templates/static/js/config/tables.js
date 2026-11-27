@@ -107,9 +107,7 @@ export const TABLE_DATA_CONFIG = {
     mapRecord: (record) => [
       record.rtype || '',
       record.campus?.name || '',
-      record.tco2e != null
-        ? formatNumber(record.tco2e)
-        : `${formatNumber(record.activity_value)} ${record.activity_unit || ''}`.trim(),
+      formatNumber(record.tco2e),
       '',
       '',
     ],
